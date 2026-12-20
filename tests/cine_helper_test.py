@@ -104,6 +104,82 @@ class CineHelperTests(unittest.TestCase):
         self.assertEqual(mb["metascore"], 83)
         self.assertEqual(mb["rtSlug"], "tv/severance")
 
+    def test_justwatch_where_to_watch_parsing(self) -> None:
+        self.assertEqual(ch.validate_country("fr"), "FR")
+        self.assertEqual(ch.validate_country("bad-country"), "US")
+        self.assertEqual(ch.validate_jw_path("/us/movie/dune-part-two-2023"), "/us/movie/dune-part-two-2023")
+        self.assertEqual(ch.validate_jw_path("https://evil.example/x"), "")
+
+        jw = ch.parse_justwatch_offers(
+            {
+                "data": {
+                    "popularTitles": {
+                        "edges": [
+                            {
+                                "node": {
+                                    "content": {
+                                        "title": "Dune: Part Two",
+                                        "externalIds": {"imdbId": "tt15239678"},
+                                        "fullPath": "/us/movie/dune-part-two-2023",
+                                        "scoring": {"imdbVotes": 822346},
+                                    },
+                                    "offers": [
+                                        # Channel add-on listed before native app -> native app must win
+                                        {
+                                            "monetizationType": "FLATRATE",
+                                            "standardWebURL": "https://watch.amazon.com/detail?gti=chan",
+                                            "package": {"clearName": "HBO Max Amazon Channel", "shortName": "aho"},
+                                        },
+                                        {
+                                            "monetizationType": "FLATRATE",
+                                            "standardWebURL": "https://play.hbomax.com/show/abc",
+                                            "package": {"clearName": "HBO Max", "shortName": "mxx"},
+                                        },
+                                        # Affiliate tracker host -> must fall back safely to official site/JustWatch
+                                        {
+                                            "monetizationType": "FLATRATE",
+                                            "standardWebURL": "https://crunchyroll.pxf.io/click?id=123",
+                                            "package": {"clearName": "Crunchyroll", "shortName": "cru"},
+                                        },
+                                        # Physical DVD must be excluded
+                                        {
+                                            "monetizationType": "BUY",
+                                            "retailPrice": "$14.99",
+                                            "standardWebURL": "https://www.amazon.com/dp/B001",
+                                            "package": {"clearName": "Amazon DVD / Blu-ray", "shortName": "adb"},
+                                        },
+                                        # Rent preferred over Buy for same brand
+                                        {
+                                            "monetizationType": "BUY",
+                                            "retailPrice": "$14.99",
+                                            "standardWebURL": "https://tv.apple.com/us/movie/buy",
+                                            "package": {"clearName": "Apple TV Store", "shortName": "itu"},
+                                        },
+                                        {
+                                            "monetizationType": "RENT",
+                                            "retailPrice": "$5.99",
+                                            "standardWebURL": "https://tv.apple.com/us/movie/rent",
+                                            "package": {"clearName": "Apple TV Store", "shortName": "itu"},
+                                        },
+                                    ],
+                                }
+                            }
+                        ]
+                    }
+                }
+            },
+            "tt15239678",
+            "Dune: Part Two",
+        )
+        self.assertEqual(jw["imdbVotes"], 822346)
+        self.assertEqual(jw["justwatchUrl"], "https://www.justwatch.com/us/movie/dune-part-two-2023")
+        self.assertEqual([x["brand"] for x in jw["watchStream"]], ["max", "crunchyroll"])
+        self.assertEqual(jw["watchStream"][0]["url"], "https://play.hbomax.com/show/abc")
+        self.assertTrue(jw["watchStream"][1]["url"].startswith("https://www.crunchyroll.com/search?q="))
+        self.assertEqual(len(jw["watchRentBuy"]), 1)
+        self.assertEqual(jw["watchRentBuy"][0]["kind"], "rent")
+        self.assertEqual(jw["watchRentBuy"][0]["price"], "$5.99")
+
 
 if __name__ == "__main__":
     unittest.main()

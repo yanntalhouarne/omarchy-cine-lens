@@ -30,9 +30,12 @@ BarWidget {
   property string queuedSearchQuery: ""
   property string queuedDetailsId: ""
   property string queuedDetailsType: "movie"
+  property string queuedDetailsTitle: ""
   property bool queuedDetailsForce: false
   property bool statusLoaded: false
+  property string previewCountry: ""
 
+  readonly property string country: previewCountry || Model.normalizeCountry(setting("country", "US"))
   readonly property int maxHistory: Math.max(0, Math.min(20, Math.round(Number(setting("maxHistory", 8)))))
   readonly property var demoData: demoMode ? Model.buildDemoState() : null
   readonly property bool effHasKey: (demoMode && demoData) ? demoData.hasMdblistKey : hasMdblistKey
@@ -59,6 +62,28 @@ BarWidget {
     toastText = Model.truncateText(msg, 140)
     toastIsError = Boolean(isErr)
     if (toastText) toastTimer.restart()
+  }
+
+  function _persistPatch(patch) {
+    var next = Model.mergeInlineSettings(root.settings, patch)
+    next.id = root.moduleName
+    root.settings = next
+    if (root.bar && root.bar.shell && typeof root.bar.shell.updateEntryInline === "function") {
+      root.bar.shell.updateEntryInline(root.moduleName, next)
+    }
+  }
+
+  function setCountry(nextCountry) {
+    var clean = Model.normalizeCountry(nextCountry)
+    if (demoMode) {
+      previewCountry = clean
+      return
+    }
+    _persistPatch({ country: clean })
+    _showToast(strings.t("toast.regionChanged").arg(clean), false)
+    if (selectedTitle && selectedTitle.imdbId) {
+      fetchDetails(selectedTitle.imdbId, selectedTitle.type || "movie", selectedTitle.title || "", false)
+    }
   }
 
   function open() {
@@ -122,21 +147,27 @@ BarWidget {
     lastError = ""
   }
 
-  function fetchDetails(imdbId, titleType, force) {
+  function fetchDetails(imdbId, titleType, titleHint, force) {
     var iid = String(imdbId || "").trim()
     var kind = (titleType === "series") ? "series" : "movie"
+    var hint = String(titleHint || "").trim()
     if (demoMode || !iid) return
     lastError = ""
     if (detailsProc.running) {
       queuedDetailsId = iid
       queuedDetailsType = kind
+      queuedDetailsTitle = hint
       queuedDetailsForce = Boolean(force)
       loadingDetails = true
       return
     }
     loadingDetails = true
     detailsProc.buf = ""
-    var cmd = ["python3", "-B", helperPath, "details", iid, "--type", kind]
+    var cmd = ["python3", "-B", helperPath, "details", iid, "--type", kind, "--country", root.country]
+    if (hint) {
+      cmd.push("--title")
+      cmd.push(hint)
+    }
     if (force) cmd.push("--force")
     detailsProc.command = cmd
     detailsProc.running = true
@@ -318,10 +349,12 @@ BarWidget {
       if (root.queuedDetailsId) {
         var nid = root.queuedDetailsId
         var ntype = root.queuedDetailsType
+        var ntitle = root.queuedDetailsTitle
         var nforce = root.queuedDetailsForce
         root.queuedDetailsId = ""
+        root.queuedDetailsTitle = ""
         root.queuedDetailsForce = false
-        root.fetchDetails(nid, ntype, nforce)
+        root.fetchDetails(nid, ntype, ntitle, nforce)
         return
       }
 
@@ -374,7 +407,7 @@ BarWidget {
             )
             // Refresh currently viewed title with new key state immediately
             if (root.selectedTitle && root.selectedTitle.imdbId) {
-              root.fetchDetails(root.selectedTitle.imdbId, root.selectedTitle.type || "movie", true)
+              root.fetchDetails(root.selectedTitle.imdbId, root.selectedTitle.type || "movie", root.selectedTitle.title || "", true)
             }
             return
           }
@@ -493,6 +526,7 @@ BarWidget {
       strings: strings
       settingsOpen: root.settingsOpen
       hasMdblistKey: root.effHasKey
+      country: root.country
       maxHistory: root.maxHistory
 
       searchQuery: root.searchQuery
@@ -518,10 +552,11 @@ BarWidget {
         root.clearSearch()
       }
       onDropdownClosed: root.dropdownOpen = false
-      onDetailsRequested: function(iid, kind, force) {
+      onDetailsRequested: function(iid, kind, hint, force) {
         root.dropdownOpen = false
-        root.fetchDetails(iid, kind, force)
+        root.fetchDetails(iid, kind, hint, force)
       }
+      onCountrySelected: function(c) { root.setCountry(c) }
       onOpenWebRequested: function(u, lbl) { root.openWebUrl(u, lbl) }
       onSaveKeyRequested: function(k) { root.saveApiKey(k) }
       onClearHistoryRequested: root.clearHistory()

@@ -18,6 +18,7 @@ Item {
   property bool open: false
   property bool settingsOpen: false
   property bool hasMdblistKey: false
+  property string country: "US"
   property int maxHistory: 8
 
   property string searchQuery: ""
@@ -39,7 +40,8 @@ Item {
   signal searchRequested(string query)
   signal searchCleared()
   signal dropdownClosed()
-  signal detailsRequested(string imdbId, string titleType, bool force)
+  signal detailsRequested(string imdbId, string titleType, string titleHint, bool force)
+  signal countrySelected(string nextCountry)
   signal openWebRequested(string url, string label)
   signal saveKeyRequested(string apiKey)
   signal clearHistoryRequested()
@@ -90,7 +92,7 @@ Item {
     popup.suppressDebounce = true
     searchInput.text = String(item.title || "")
     popup.suppressDebounce = false
-    popup.detailsRequested(String(item.imdbId), String(item.type || "movie"), false)
+    popup.detailsRequested(String(item.imdbId), String(item.type || "movie"), String(item.title || ""), false)
   }
 
   function clearSearch() {
@@ -632,6 +634,9 @@ Item {
         readonly property var genreList: Model.toArray(item.genres)
         readonly property var directorList: Model.toArray(item.directors)
         readonly property var castList: Model.toArray(item.cast)
+        readonly property var streamProviders: Model.toArray(item.watchStream)
+        readonly property var rentBuyProviders: Model.toArray(item.watchRentBuy)
+        readonly property string itemCountry: String(item.country || popup.country || "US")
 
         ColumnLayout {
           id: heroCol
@@ -1019,6 +1024,173 @@ Item {
             wrapMode: Text.WordWrap
           }
 
+          // ==================== WHERE TO WATCH ====================
+          Rectangle {
+            id: watchBox
+            Layout.fillWidth: true
+            radius: Style.space(6)
+            color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.03)
+            border.width: Style.spacing.hairline
+            border.color: popup.cardBorder
+            implicitHeight: watchCol.implicitHeight + Style.space(16)
+
+            ColumnLayout {
+              id: watchCol
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(8)
+              spacing: Style.space(6)
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                PlainText {
+                  text: "󰐍"
+                  color: popup.accent
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                PlainText {
+                  text: popup.strings.t("watch.title")
+                  color: popup.fg
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                Rectangle {
+                  radius: Style.space(3)
+                  color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08)
+                  implicitWidth: regTag.implicitWidth + Style.space(8)
+                  implicitHeight: Style.space(15)
+
+                  PlainText {
+                    id: regTag
+                    anchors.centerIn: parent
+                    text: heroCard.itemCountry
+                    color: popup.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Math.max(8, Style.font.caption - 2)
+                    font.bold: true
+                  }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Item {
+                  visible: Boolean(heroCard.item.justwatchUrl)
+                  implicitWidth: jwRow.implicitWidth
+                  implicitHeight: jwRow.implicitHeight
+
+                  Row {
+                    id: jwRow
+                    spacing: Style.space(3)
+
+                    PlainText {
+                      text: popup.strings.t("watch.allOptions")
+                      color: jwMouse.containsMouse ? popup.accent : popup.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(9, Style.font.caption - 1)
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                    PlainText {
+                      text: "󰏌"
+                      color: jwMouse.containsMouse ? popup.accent : popup.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Math.max(9, Style.font.caption - 1)
+                      anchors.verticalCenter: parent.verticalCenter
+                    }
+                  }
+
+                  MouseArea {
+                    id: jwMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: popup.openWebRequested(String(heroCard.item.justwatchUrl || ""), "JustWatch")
+                  }
+                }
+              }
+
+              // Subscription / Free Streaming Badges
+              Flow {
+                visible: heroCard.streamProviders.length > 0
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: heroCard.streamProviders
+
+                  delegate: StreamBadge {
+                    required property var modelData
+                    provider: modelData
+                    freeLabel: popup.strings.t("watch.free")
+                    themeAccent: popup.accent
+                    themeFg: popup.fg
+                    themeMuted: popup.muted
+                    onClicked: popup.openWebRequested(String(modelData.url || ""), String(modelData.name || ""))
+                  }
+                }
+              }
+
+              // Rent / Buy Badges
+              ColumnLayout {
+                visible: heroCard.rentBuyProviders.length > 0
+                Layout.fillWidth: true
+                spacing: Style.space(4)
+
+                PlainText {
+                  text: popup.strings.t("watch.rentBuy")
+                  color: popup.muted
+                  font.family: Style.font.family
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.bold: true
+                }
+
+                Flow {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Repeater {
+                    model: heroCard.rentBuyProviders
+
+                    delegate: StreamBadge {
+                      required property var modelData
+                      provider: modelData
+                      freeLabel: popup.strings.t("watch.free")
+                      themeAccent: popup.accent
+                      themeFg: popup.fg
+                      themeMuted: popup.muted
+                      onClicked: popup.openWebRequested(String(modelData.url || ""), String(modelData.name || ""))
+                    }
+                  }
+                }
+              }
+
+              // Fallback when no offers found in selected country
+              PlainText {
+                visible: heroCard.streamProviders.length === 0 && heroCard.rentBuyProviders.length === 0
+                Layout.fillWidth: true
+                text: popup.strings.t("watch.none").arg(heroCard.itemCountry)
+                color: noWatchMouse.containsMouse ? popup.accent : popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+
+                MouseArea {
+                  id: noWatchMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: popup.openWebRequested(String(heroCard.item.justwatchUrl || ""), "JustWatch")
+                }
+              }
+            }
+          }
+
           // Genres Line
           PlainText {
             visible: heroCard.genreList.length > 0
@@ -1280,7 +1452,7 @@ Item {
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: popup.detailsRequested(String(hRow.modelData.imdbId), String(hRow.modelData.type || "movie"), false)
+                  onClicked: popup.detailsRequested(String(hRow.modelData.imdbId), String(hRow.modelData.type || "movie"), String(hRow.modelData.title || ""), false)
                 }
               }
             }
@@ -1328,6 +1500,103 @@ Item {
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
+          }
+        }
+      }
+
+      // Streaming Region Selector Card
+      Rectangle {
+        Layout.fillWidth: true
+        radius: popup._cardRadius()
+        color: popup.cardBg
+        border.width: Style.spacing.hairline
+        border.color: popup.cardBorder
+        implicitHeight: regionCol.implicitHeight + Style.space(20)
+
+        ColumnLayout {
+          id: regionCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(10)
+          spacing: Style.space(7)
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(6)
+
+            PlainText {
+              text: "󰇧"
+              color: popup.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+            }
+
+            PlainText {
+              text: popup.strings.t("settings.regionTitle")
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+
+            Item { Layout.fillWidth: true }
+
+            PlainText {
+              text: popup.country
+              color: popup.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+          }
+
+          PlainText {
+            Layout.fillWidth: true
+            text: popup.strings.t("settings.regionSub")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Flow {
+            Layout.fillWidth: true
+            spacing: Style.space(5)
+
+            Repeater {
+              model: Model.SUPPORTED_COUNTRIES
+
+              delegate: Rectangle {
+                required property string modelData
+                readonly property bool selected: modelData === popup.country
+                radius: Style.space(4)
+                color: selected
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22)
+                  : (cMouse.containsMouse ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.04))
+                border.width: Style.spacing.hairline
+                border.color: selected ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.7) : popup.cardBorder
+                implicitWidth: Style.space(38)
+                implicitHeight: Style.space(24)
+
+                PlainText {
+                  anchors.centerIn: parent
+                  text: modelData
+                  color: selected ? popup.accent : popup.fg
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: selected
+                }
+
+                MouseArea {
+                  id: cMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: if (!selected) popup.countrySelected(modelData)
+                }
+              }
+            }
           }
         }
       }
