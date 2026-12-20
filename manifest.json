@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.yanntalhouarne.cine-lens",
+  "name": "CineLens",
+  "version": "1.0.0",
+  "author": "Yann Talhouarne",
+  "license": "MIT",
+  "description": "Instant movie & TV show lookup from the Omarchy top bar: search any title to see IMDb and Rotten Tomatoes ratings, movie length, release year, cast, synopsis, and 1-click links — works out of the box with zero API keys",
+  "homepage": "https://github.com/yanntalhouarne/omarchy-cine-lens",
+  "repository": "https://github.com/yanntalhouarne/omarchy-cine-lens",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "CineLens",
+    "description": "Search any movie or TV show from the Omarchy bar to instantly view IMDb & Rotten Tomatoes ratings, movie runtime, and release year",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "settings": {
+    "defaults": {
+      "maxHistory": 8
+    },
+    "schema": [
+      {
+        "key": "maxHistory",
+        "type": "integer",
+        "label": "Recent lookups to remember",
+        "description": "How many recently viewed movies and TV shows to keep in the quick-access history strip.",
+        "defaultValue": 8,
+        "min": 0,
+        "max": 20
+      }
+    ]
+  }
+}
