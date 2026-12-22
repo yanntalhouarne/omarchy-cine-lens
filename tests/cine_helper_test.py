@@ -180,6 +180,19 @@ class CineHelperTests(unittest.TestCase):
         self.assertEqual(jw["watchRentBuy"][0]["kind"], "rent")
         self.assertEqual(jw["watchRentBuy"][0]["price"], "$5.99")
 
+    def test_streaming_clipboard_paste_bounds(self) -> None:
+        # Normal bounded clipboard string succeeds
+        ok_res = ch.read_clipboard_bounded([sys.executable, "-c", "import sys; sys.stdout.write('my-mdblist-key-123')"])
+        self.assertEqual(ok_res, {"ok": True, "text": "my-mdblist-key-123"})
+
+        # Oversized multi-megabyte stream aborts immediately without buffering
+        big_res = ch.read_clipboard_bounded(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'A' * (4 * 1024 * 1024))"],
+            timeout_sec=2.0,
+        )
+        self.assertFalse(big_res["ok"])
+        self.assertIn("too long", big_res["error"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

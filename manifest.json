@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.yanntalhouarne.cine-lens",
   "name": "CineLens",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Yann Talhouarne",
   "license": "MIT",
   "description": "Instant movie & TV show lookup from the Omarchy top bar: search any title to see IMDb and Rotten Tomatoes ratings, movie length, release year, and clickable Where to Watch streaming links — works out of the box with zero API keys",

@@ -14,14 +14,18 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import http.client
 import json
 import os
 import re
+import select
+import socket
 import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -414,6 +418,90 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, "Redirects refused", headers, fp)
 
 
+class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that enforces a true wall-clock deadline across connect, headers, and body."""
+
+    def __init__(self, host, port=None, *, deadline: float, timeout=REQUEST_TIMEOUT_SEC, context=None, **kwargs):
+        remaining = max(0.05, deadline - time.monotonic())
+        super().__init__(host, port=port, timeout=min(timeout, remaining), context=context, **kwargs)
+        self._deadline = deadline
+        self._timed_out = False
+        self._abort_timer: threading.Timer | None = None
+
+    def _start_deadline_timer(self) -> None:
+        self._cancel_deadline_timer()
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            self._timed_out = True
+            self._abort_socket()
+            raise HelperError("Request timed out")
+        timer = threading.Timer(remaining, self._on_deadline)
+        timer.daemon = True
+        self._abort_timer = timer
+        timer.start()
+
+    def _cancel_deadline_timer(self) -> None:
+        timer = self._abort_timer
+        self._abort_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _abort_socket(self) -> None:
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _on_deadline(self) -> None:
+        self._timed_out = True
+        self._abort_socket()
+
+    def connect(self) -> None:
+        self._start_deadline_timer()
+        super().connect()
+        if self.sock is not None:
+            rem = self._deadline - time.monotonic()
+            if rem <= 0:
+                self._timed_out = True
+                self._abort_socket()
+                raise HelperError("Request timed out")
+            self.sock.settimeout(min(REQUEST_TIMEOUT_SEC, rem))
+
+    def getresponse(self):
+        if self._timed_out or time.monotonic() > self._deadline:
+            self._timed_out = True
+            self._abort_socket()
+            raise HelperError("Request timed out")
+        if self.sock is not None:
+            rem = max(0.05, self._deadline - time.monotonic())
+            self.sock.settimeout(min(REQUEST_TIMEOUT_SEC, rem))
+        return super().getresponse()
+
+    def close(self) -> None:
+        self._cancel_deadline_timer()
+        super().close()
+
+
+class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, *, context: ssl.SSLContext, deadline: float):
+        super().__init__(context=context)
+        self._deadline = deadline
+        self.last_conn: _DeadlineHTTPSConnection | None = None
+
+    def https_open(self, req):
+        def _factory(host, **kwargs):
+            conn = _DeadlineHTTPSConnection(host, deadline=self._deadline, context=self._context, **kwargs)
+            self.last_conn = conn
+            return conn
+        return self.do_open(_factory, req)
+
+
 def _fetch_https_json(
     url: str,
     allowed_host: str,
@@ -431,9 +519,11 @@ def _fetch_https_json(
     ):
         raise HelperError("Refused request outside fixed HTTPS origin")
 
+    deadline = time.monotonic() + WALL_DEADLINE_SEC
     ctx = ssl_ctx if ssl_ctx is not None else ssl.create_default_context()
+    https_handler = _DeadlineHTTPSHandler(context=ctx, deadline=deadline)
     opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=ctx),
+        https_handler,
         _NoRedirectHandler(),
     )
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -448,21 +538,30 @@ def _fetch_https_json(
         method="POST" if post_body is not None else "GET",
     )
 
-    deadline = time.monotonic() + WALL_DEADLINE_SEC
     buf = bytearray()
-    with opener.open(req, timeout=REQUEST_TIMEOUT_SEC) as resp:
-        while True:
-            if time.monotonic() > deadline:
-                raise HelperError("Request timed out")
-            remaining = MAX_RESPONSE_BYTES - len(buf)
-            if remaining <= 0:
-                raise HelperError("Response exceeded size cap")
-            chunk = resp.read1(min(65536, remaining + 1)) if hasattr(resp, "read1") else resp.read(min(65536, remaining + 1))
-            if not chunk:
-                break
-            buf.extend(chunk)
-            if len(buf) > MAX_RESPONSE_BYTES:
-                raise HelperError("Response exceeded size cap")
+    try:
+        with opener.open(req, timeout=REQUEST_TIMEOUT_SEC) as resp:
+            while True:
+                if time.monotonic() > deadline:
+                    raise HelperError("Request timed out")
+                remaining = MAX_RESPONSE_BYTES - len(buf)
+                if remaining <= 0:
+                    raise HelperError("Response exceeded size cap")
+                chunk = resp.read1(min(65536, remaining + 1)) if hasattr(resp, "read1") else resp.read(min(65536, remaining + 1))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > MAX_RESPONSE_BYTES:
+                    raise HelperError("Response exceeded size cap")
+    except HelperError:
+        raise
+    except Exception:
+        if https_handler.last_conn is not None and https_handler.last_conn._timed_out:
+            raise HelperError("Request timed out") from None
+        raise
+    finally:
+        if https_handler.last_conn is not None:
+            https_handler.last_conn._cancel_deadline_timer()
     obj = json.loads(buf.decode("utf-8"))
     if not isinstance(obj, dict):
         raise HelperError("Unexpected JSON response")
@@ -961,17 +1060,81 @@ def fetch_title_details(
 # ==================== BOUNDED CLIPBOARD PASTE ====================
 
 
-def read_clipboard_bounded() -> dict[str, Any]:
+def read_clipboard_bounded(
+    cmd: list[str] | None = None,
+    *,
+    timeout_sec: float = 1.5,
+) -> dict[str, Any]:
+    """Stream clipboard stdout up to MAX_PASTE_BYTES + 1 without unbounded buffering."""
+    argv = cmd if cmd is not None else ["wl-paste", "--no-newline"]
     try:
-        proc = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, timeout=1.5, check=False)
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
     except Exception:
         return {"ok": False, "error": "Clipboard helper unavailable"}
+
+    deadline = time.monotonic() + max(0.1, float(timeout_sec))
+    buf = bytearray()
+    too_long = False
+    timed_out = False
+    try:
+        stdout = proc.stdout
+        if stdout is None:
+            return {"ok": False, "error": "Clipboard helper unavailable"}
+        fd = stdout.fileno()
+        cap = MAX_PASTE_BYTES + 1
+        while len(buf) < cap:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                timed_out = True
+                break
+            ready, _, _ = select.select([fd], [], [], rem)
+            if not ready:
+                timed_out = True
+                break
+            chunk = os.read(fd, cap - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > MAX_PASTE_BYTES:
+            too_long = True
+    finally:
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        if too_long or timed_out:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
+        else:
+            rem_wait = max(0.05, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=rem_wait)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+
+    if timed_out:
+        return {"ok": False, "error": "Clipboard helper timed out"}
+    if too_long:
+        return {"ok": False, "error": "Clipboard text too long"}
     if proc.returncode != 0:
         return {"ok": False, "error": "Clipboard is empty"}
-    raw = proc.stdout[: MAX_PASTE_BYTES + 1]
-    if len(raw) > MAX_PASTE_BYTES:
-        return {"ok": False, "error": "Clipboard text too long"}
-    txt = re.sub(r"[\x00-\x1f\x7f]", "", raw.decode("utf-8", errors="ignore").strip())
+    txt = re.sub(r"[\x00-\x1f\x7f]", "", buf.decode("utf-8", errors="ignore").strip())
     if not txt:
         return {"ok": False, "error": "Clipboard is empty"}
     return {"ok": True, "text": txt}
